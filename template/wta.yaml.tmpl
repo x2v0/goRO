@@ -1,0 +1,23 @@
+app:
+  name: "{{APP}}"
+  package: "{{PKG}}"
+  versionCode: 1
+  versionName: "0.1.0"
+
+type: custom
+
+custom:
+  sources:
+    - "android/app/src/main/java"
+  jniLibs:
+    - "android/app/src/main/jniLibs"
+  manifest: "android/app/src/main/AndroidManifest.xml"
+  resources: "android/app/src/main/res"
+  abis:
+    - "arm64-v8a"
+  minApi: {{MIN_API}}
+  targetApi: {{TARGET_API}}
+  javaRelease: "17"
+
+output:
+  path: "build/{{APP}}.apk"
