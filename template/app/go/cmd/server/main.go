@@ -2,6 +2,7 @@
 package main
 
 import (
+	"embed"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -16,6 +17,9 @@ import (
 	"github.com/x2v0/goshell-android/shell/go/pkg/repository/fs"
 	"github.com/x2v0/goshell-android/shell/go/pkg/server"
 )
+
+//go:embed ui/*
+var uiFS embed.FS
 
 var logMu sync.Mutex
 var logBuf []string
@@ -84,28 +88,23 @@ func setupMux(repo repository.Repository, root string, token string) *http.Serve
 		})
 	}))
 
+	// Serve static UI files
+	mux.Handle("/ui/", http.FileServer(http.FS(uiFS)))
+
+	// Serve index.html with injected token
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/" {
 			http.NotFound(w, r)
 			return
 		}
-		entries, err := repo.List(r.Context(), "")
+		data, err := uiFS.ReadFile("ui/index.html")
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			http.Error(w, "UI not found", http.StatusInternalServerError)
 			return
 		}
+		html := strings.Replace(string(data), "</head>", fmt.Sprintf("<script>window.API_TOKEN = '%s';</script></head>", token), 1)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		fmt.Fprintf(w, "<h1>Hello from shell (goRO)</h1>\n")
-		fmt.Fprintf(w, "<script>window.API_TOKEN = '%s';</script>\n", token)
-		fmt.Fprintf(w, "<ul>\n")
-		for _, e := range entries {
-			kind := "file"
-			if e.IsDir {
-				kind = "dir"
-			}
-			fmt.Fprintf(w, "<li>%s (%s, %d bytes)</li>\n", e.Path, kind, e.Size)
-		}
-		fmt.Fprintf(w, "</ul>\n")
+		w.Write([]byte(html))
 	})
 
 	return mux

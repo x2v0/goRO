@@ -41,8 +41,6 @@ public class BaseMainActivity extends Activity {
         root.addView(webView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
-        addOverlayButton("\uD83E\uDEB5 Logs", Gravity.TOP | Gravity.END,
-                v -> showLogs());
         addOverlayButton("\u2B07 Import", Gravity.BOTTOM | Gravity.END,
                 v -> ImportHelper.pick(this));
         onCreateBody(root);
