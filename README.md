@@ -1,4 +1,22 @@
-# goshell-android
+# goRO (goshell Read-Only)
+
+Легкий базис для Android-приложений (WebView + Go + SAF read-only).
+Размер APK: ~2.7 MB. Минимум разрешений.
+
+## Варианты goshell
+
+- **goRO** (этот репозиторий) — только чтение SAF, API `/api/files`, `/api/logs`.
+- **goRW** — чтение + запись SAF, `/api/saf`, `/api/saf/pick`, запись файлов.
+- **goshell-android** — старый референс (архив).
+
+## Сборка
+
+```bash
+make demo  # скаффолдинг demo-приложения и сборка APK
+```
+
+---
+
 
 **Go server inside Android APK** + **WebView UI** + **SAF bridge** —
 without JNI, without NDK, without external permissions.
@@ -66,3 +84,24 @@ import (`ACTION_OPEN_DOCUMENT` -> `getExternalFilesDir("content")` + reload).
 ## License
 
 MIT — see [`LICENSE`](LICENSE).
+
+## 🔐 Безопасность (API Token)
+
+Все эндпоинты `/api/*` защищены токеном (как в `mtapi`).
+- Токен генерируется Java-стороной (`ServerService`) при первом запуске и хранится в `SharedPreferences`.
+- Передаётся в Go-сервер через флаг `-token <TOKEN>`.
+- Поддерживаются **два** способа передачи токена (проверяются по порядку):
+  1. Заголовок `Authorization: Bearer <TOKEN>` (стандарт).
+  2. Query-параметр `?token=<TOKEN>` (для WebView и `curl`).
+- Если токен неверный или отсутствует — возвращается `401 Unauthorized`.
+- WebView получает токен через `window.API_TOKEN` (инъекция).
+
+## 🧪 Тесты (без APK)
+
+Тесты проверяют REST API напрямую (сборка сервера под Termux + HTTP-запросы).
+- `make tests` — запустить все тесты.
+- `make test-py` — Python-тесты.
+- `make test-go` — Go-тесты.
+- `tests/test_api.sh` — Bash-скрипт (ручной запуск).
+
+Эти тесты работают **без Android-устройства** (используют локальный Go-сервер).

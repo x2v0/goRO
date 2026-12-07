@@ -24,7 +24,6 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.io.RandomAccessFile;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 
@@ -36,13 +35,23 @@ public class ServerService extends Service {
     private static final String SOCKET_NAME = "@{{APP}}-saf";
     public static final String PREFS = "{{APP}}";
     public static final String KEY_TREE = "saf_tree";
+    public static final String KEY_TOKEN = "api_token";
 
     private Process process;
     private LocalServerSocket safServer;
     private Thread safThread;
     private volatile String currentTree;
+    private volatile String currentToken;
     private Thread logThread;
     public static volatile String lastLog = "";
+
+    private void logv(String msg) {
+        Log.i(TAG, msg);
+        lastLog += msg + "\n";
+        if (lastLog.length() > 16384) {
+            lastLog = lastLog.substring(lastLog.length() - 16384);
+        }
+    }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
@@ -51,14 +60,21 @@ public class ServerService extends Service {
         if (intent != null) {
             newTree = intent.getStringExtra(KEY_TREE);
         }
+        SharedPreferences sp = getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         if (newTree == null) {
-            SharedPreferences sp = getSharedPreferences(PREFS, Context.MODE_PRIVATE);
             newTree = sp.getString(KEY_TREE, null);
         }
         if (newTree != null) {
-            SharedPreferences sp = getSharedPreferences(PREFS, Context.MODE_PRIVATE);
             sp.edit().putString(KEY_TREE, newTree).apply();
         }
+        
+        // Token generation
+        currentToken = sp.getString(KEY_TOKEN, null);
+        if (currentToken == null) {
+            currentToken = java.util.UUID.randomUUID().toString();
+            sp.edit().putString(KEY_TOKEN, currentToken).apply();
+        }
+
         boolean treeChanged = (newTree == null && currentTree != null)
                 || (newTree != null && !newTree.equals(currentTree));
         if (process == null || treeChanged) {
@@ -98,7 +114,7 @@ public class ServerService extends Service {
         try {
             File soFile = new File(getApplicationInfo().nativeLibraryDir, "lib{{APP}}-server.so");
             if (!soFile.exists()) {
-                Log.e(TAG, "missing .so: " + soFile.getAbsolutePath());
+                logv("missing .so: " + soFile.getAbsolutePath());
                 return;
             }
             soFile.setExecutable(true);
@@ -111,9 +127,10 @@ public class ServerService extends Service {
                     soFile.getAbsolutePath(),
                     "-storage-url", "safblob://app/" + encoded,
                     "-port", String.valueOf(PORT),
-                    "-log-level", "info"
+                    "-log-level", "info",
+                    "-token", currentToken
                 );
-                Log.i(TAG, "starting with SAF tree=" + currentTree);
+                logv("starting with SAF tree=" + currentTree);
             } else {
                 File contentDir = new File(getExternalFilesDir(null), "content");
                 if (!contentDir.exists()) {
@@ -123,36 +140,54 @@ public class ServerService extends Service {
                 pb = new ProcessBuilder(
                     soFile.getAbsolutePath(),
                     "-root", contentDir.getAbsolutePath(),
-                    "-port", String.valueOf(PORT)
+                    "-port", String.valueOf(PORT),
+                    "-log-level", "info",
+                    "-token", currentToken
                 );
-                Log.i(TAG, "starting with content dir=" + contentDir);
+                logv("starting with content dir=" + contentDir);
             }
-			pb.redirectErrorStream(true);
-			process = pb.start();
-			Log.i(TAG, "server started pid=" + process.pid());
-			final Process p = process;
-			logThread = new Thread(() -> {
-				StringBuilder sb = new StringBuilder();
-				try (java.io.BufferedReader r = new java.io.BufferedReader(
-						new java.io.InputStreamReader(p.getInputStream()))) {
-					String line;
-					while ((line = r.readLine()) != null) {
-						sb.append(line).append('\n');
-						if (sb.length() > 16384) sb.delete(0, sb.length() - 16384);
-						lastLog = sb.toString();
-						}
-				} catch (Exception e) {
-					Log.w(TAG, "log reader ended", e);
-				}
-			}, "srv-log");
-			logThread.setDaemon(true);
-			logThread.start();
+            pb.redirectErrorStream(true);
+            process = pb.start();
+            logv("server started pid=" + process.pid());
+            final Process p = process;
+            logThread = new Thread(() -> {
+                StringBuilder sb = new StringBuilder();
+                try (java.io.BufferedReader r = new java.io.BufferedReader(
+                        new java.io.InputStreamReader(p.getInputStream()))) {
+                    String line;
+                    while ((line = r.readLine()) != null) {
+                        sb.append(line).append('\n');
+                        if (sb.length() > 16384) sb.delete(0, sb.length() - 16384);
+                        lastLog = sb.toString();
+                    }
+                } catch (Exception e) {
+                    logv("log reader ended: " + e);
+                }
+            }, "srv-log");
+            logThread.setDaemon(true);
+            logThread.start();
         } catch (Exception e) {
-            Log.e(TAG, "failed to start server", e);
+            logv("failed to start server: " + e);
         }
     }
 
     private void stopServer() {
+        if (logThread != null) {
+            logThread.interrupt();
+            logThread = null;
+        }
+        if (process != null) {
+            process.destroy();
+            try {
+                if (!process.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)) {
+                    process.destroyForcibly();
+                    process.waitFor(2, java.util.concurrent.TimeUnit.SECONDS);
+                }
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+            }
+            process = null;
+        }
         if (safThread != null) {
             safThread.interrupt();
             safThread = null;
@@ -160,22 +195,6 @@ public class ServerService extends Service {
         if (safServer != null) {
             try { safServer.close(); } catch (IOException ignored) {}
             safServer = null;
-        }
-        if (logThread != null) {
-            logThread.interrupt();
-            logThread = null;
-        }
-        if (process != null) {
-			process.destroy();
-			try {
-				if (!process.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)) {
-					process.destroyForcibly();
-					process.waitFor(2, java.util.concurrent.TimeUnit.SECONDS);
-				}
-			} catch (InterruptedException ie) {
-				Thread.currentThread().interrupt();
-			}
-			process = null;
         }
         lastLog = "";
     }
@@ -199,28 +218,33 @@ public class ServerService extends Service {
                         while ((n = in.read(buf)) > 0) os.write(buf, 0, n);
                     }
                 }
-            	}
-            } catch (Exception e) {
-            Log.e(TAG, "extractAssets failed", e);
             }
-            }
+        } catch (Exception e) {
+            logv("extractAssets failed: " + e);
+        }
+    }
 
-    // ---------- SAF bridge ----------
+    // ---------- SAF bridge (Read-Only) ----------
 
     private void startSafServer() throws IOException {
         if (safServer != null) return;
-		try {
-			safServer = new LocalServerSocket(SOCKET_NAME);
-		} catch (java.io.IOException first) {
-			Log.w(TAG, "SAF socket bind failed, retrying in 300ms", first);
-			try {
-				Thread.sleep(300);
-			} catch (InterruptedException ie) {
-				Thread.currentThread().interrupt();
-				throw new java.io.IOException("interrupted while waiting for SAF socket", ie);
-			}
-			safServer = new LocalServerSocket(SOCKET_NAME);
-		}
+        int attempts = 0;
+        while (true) {
+            try {
+                safServer = new LocalServerSocket(SOCKET_NAME);
+                break;
+            } catch (java.io.IOException e) {
+                attempts++;
+                if (attempts >= 3) throw e;
+                logv("SAF socket bind failed (attempt " + attempts + "), retry in 300ms: " + e.getMessage());
+                try {
+                    Thread.sleep(300);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    throw new java.io.IOException("interrupted while waiting for SAF socket", ie);
+                }
+            }
+        }
         safThread = new Thread(() -> {
             while (!Thread.currentThread().isInterrupted()) {
                 try {
@@ -228,13 +252,13 @@ public class ServerService extends Service {
                     new Thread(() -> safHandle(s), "saf-conn").start();
                 } catch (IOException e) {
                     if (Thread.currentThread().isInterrupted()) return;
-                    Log.w(TAG, "saf accept failed", e);
+                    logv("saf accept failed: " + e);
                     return;
                 }
             }
         }, "saf-accept");
         safThread.start();
-        Log.i(TAG, "SAF server listening on " + SOCKET_NAME);
+        logv("SAF server listening on " + SOCKET_NAME);
     }
 
     private void safHandle(LocalSocket s) {
@@ -271,7 +295,7 @@ public class ServerService extends Service {
                     writeErr(out, "unknown op " + op);
             }
         } catch (Exception e) {
-            Log.w(TAG, "saf handle failed", e);
+            logv("saf handle failed: " + e);
         }
     }
 
@@ -310,7 +334,7 @@ public class ServerService extends Service {
     private String findChildId(Uri parentDocUri, String name) {
         String parentId = DocumentsContract.getDocumentId(parentDocUri);
         Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(
-            getTreeUriFor(parentDocUri), parentId);
+            Uri.parse(currentTree), parentId);
         ContentResolver cr = getContentResolver();
         String[] proj = {
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,
@@ -324,11 +348,6 @@ public class ServerService extends Service {
             }
         }
         return null;
-    }
-
-    private Uri getTreeUriFor(Uri docUri) {
-        // buildChildDocumentsUriUsingTree REQUIRES a tree URI, not a document URI.
-        return Uri.parse(currentTree);
     }
 
     private void handleList(OutputStream out, Uri tree, String rel) throws IOException {
